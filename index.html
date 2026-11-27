@@ -93,6 +93,12 @@
   .admin-row-info { font-size: 13px; color: #333; }
   .admin-toggle { border: none; border-radius: 8px; padding: 8px 10px; font-size: 11px; font-weight: 700; cursor: pointer; background: #E8F5E9; color: #2E7D32; white-space: nowrap; }
   .admin-toggle.off { background: #FFEBEE; color: #B71C1C; }
+  .admin-btns { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+  .admin-toggle.vis { background: #E3F2FD; color: #1565C0; }
+  .admin-toggle.hid { background: #424242; color: #fff; }
+  .admin-row-hidden .admin-row-info { color: #999; text-decoration: line-through; }
+  .admin-cat { font-size: 12px; font-weight: 800; color: #C62828; text-transform: uppercase; padding: 14px 4px 4px; border-bottom: 2px solid #C62828; }
+  .admin-help { font-size: 11.5px; color: #555; background: #FFF8E1; padding: 8px 14px; line-height: 1.4; }
   .steps { display: flex; padding: 12px 16px 0; gap: 4px; }
   .step-dot { flex: 1; height: 3px; border-radius: 2px; background: #eee; transition: background .3s; }
   .step-dot.active { background: #C62828; }
@@ -417,6 +423,7 @@ const ADMIN_PIN = '2026'; // TROQUE AQUI pelo PIN que a equipe vai usar pra trav
 const sb = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 
 let stockMap = {}; // { [item_id]: true } quando o item está esgotado
+let hiddenMap = {}; // { [item_id]: true } quando o item está OCULTO (cliente não vê). Gravado na mesma tabela com item_id negativo (ex.: -12)
 let adminOpen = false;
 
 async function loadStock() {
@@ -424,9 +431,15 @@ async function loadStock() {
   try {
     const { data, error } = await sb.from(ESTOQUE_TABLE).select('item_id,esgotado');
     if (error) { console.error('estoque:', error.message); return; }
-    const next = {};
-    (data || []).forEach(r => { if (r.esgotado) next[r.item_id] = true; });
+    const next = {}, hid = {};
+    (data || []).forEach(r => {
+      if (!r.esgotado) return;
+      const n = Number(r.item_id);
+      if (n < 0) hid[-n] = true; else next[r.item_id] = true;
+    });
     stockMap = next;
+    hiddenMap = hid;
+    Object.keys(state.cart).forEach(id => { if (hiddenMap[id]) delete state.cart[id]; });
     render();
     if (adminOpen) renderAdminPanel();
   } catch (e) { console.error('estoque:', e); }
@@ -443,6 +456,18 @@ async function setEsgotado(id, val) {
   const { error } = await sb.from(ESTOQUE_TABLE)
     .upsert({ item_id: key, esgotado: val, updated_at: new Date().toISOString() }, { onConflict: 'item_id' });
   if (error) console.error('estoque upsert:', error.message);
+}
+
+async function setOculto(id, val) {
+  if (!sb) return;
+  const next = { ...hiddenMap };
+  if (val) { next[id] = true; delete state.cart[id]; } else delete next[id];
+  hiddenMap = next;
+  render();
+  if (adminOpen) renderAdminPanel();
+  const { error } = await sb.from(ESTOQUE_TABLE)
+    .upsert({ item_id: String(-id), esgotado: val, updated_at: new Date().toISOString() }, { onConflict: 'item_id' });
+  if (error) { console.error('oculto upsert:', error.message); alert('Não consegui salvar no banco: ' + error.message); }
 }
 
 function subscribeStock() {
@@ -474,21 +499,32 @@ function renderAdminPanel() {
     el.className = 'admin-overlay';
     document.body.appendChild(el);
   }
-  const rows = ITEMS.map(it => {
+  const row = it => {
     const esgotado = !!stockMap[it.id];
-    return `<div class="admin-row">
+    const oculto = !!hiddenMap[it.id];
+    return `<div class="admin-row${oculto ? ' admin-row-hidden' : ''}">
       <div class="admin-row-info"><b>#${it.id}</b> ${it.name}</div>
-      <button class="admin-toggle${esgotado ? ' off' : ''}" onclick="setEsgotado(${it.id}, ${!esgotado})">
-        ${esgotado ? 'ESGOTADO — toque p/ liberar' : 'Disponível — toque p/ travar'}
-      </button>
+      <div class="admin-btns">
+        <button class="admin-toggle${oculto ? ' hid' : ' vis'}" onclick="setOculto(${it.id}, ${!oculto})">
+          ${oculto ? '🙈 OCULTO — toque p/ mostrar' : '👁 Visível — toque p/ ocultar'}
+        </button>
+        <button class="admin-toggle${esgotado ? ' off' : ''}" onclick="setEsgotado(${it.id}, ${!esgotado})">
+          ${esgotado ? 'ESGOTADO — toque p/ liberar' : 'Disponível — toque p/ travar'}
+        </button>
+      </div>
     </div>`;
+  };
+  const rows = CATS.map(c => {
+    const its = ITEMS.filter(i => i.cat === c.id);
+    return its.length ? `<div class="admin-cat">${c.label}</div>` + its.map(row).join('') : '';
   }).join('');
   el.innerHTML = `
     <div class="admin-panel">
       <div class="admin-header">
-        <span>🔒 Estoque — Jampa</span>
+        <span>🔒 Cardápio — Jampa</span>
         <button class="admin-close" onclick="closeAdmin()">✕</button>
       </div>
+      <div class="admin-help">👁 Ocultar: o cliente não vê o item. · Travar: o cliente vê como ESGOTADO.</div>
       <div class="admin-list">${rows}</div>
     </div>`;
 }
@@ -529,7 +565,7 @@ function renderItemCard(it) {
 /* ===================== LISTA DIRETA DE ITENS, AGRUPADA POR CATEGORIA ===================== */
 function renderItemsByCategory() {
   return CATS.map(c => {
-    const catItems = ITEMS.filter(i => i.cat === c.id).map(renderItemCard).join('');
+    const catItems = ITEMS.filter(i => i.cat === c.id && !hiddenMap[i.id]).map(renderItemCard).join('');
     if (!catItems) return '';
     return `<p class="cat-header">${c.label}</p>${catItems}`;
   }).join('');
