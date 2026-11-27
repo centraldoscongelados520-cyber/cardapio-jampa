@@ -93,7 +93,15 @@
   .admin-row-info { font-size: 13px; color: #333; }
   .admin-toggle { border: none; border-radius: 8px; padding: 8px 10px; font-size: 11px; font-weight: 700; cursor: pointer; background: #E8F5E9; color: #2E7D32; white-space: nowrap; }
   .admin-toggle.off { background: #FFEBEE; color: #B71C1C; }
-  .admin-btns { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+  .item-card-admin { flex-wrap: wrap; }
+  .item-admin { order: 99; width: 100%; display: flex; gap: 6px; margin-top: 8px; }
+  .ia-btn { flex: 1; border: none; border-radius: 8px; padding: 8px 6px; font-size: 12px; font-weight: 700; cursor: pointer; background: #E3F2FD; color: #1565C0; }
+  .ia-btn.ia-hid { background: #424242; color: #fff; }
+  .ia-btn.ia-off { background: #FFEBEE; color: #B71C1C; }
+  .item-card-hidden { background: #f3f3f3; }
+  .item-card-hidden .item-thumb, .item-card-hidden .item-info, .item-card-hidden .item-price { opacity: .45; }
+  .admin-exit { margin-top: 6px; border: none; background: #C62828; color: #fff; font-weight: 700; font-size: 11px; padding: 5px 10px; border-radius: 6px; cursor: pointer; }
+    .admin-btns { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
   .admin-toggle.vis { background: #E3F2FD; color: #1565C0; }
   .admin-toggle.hid { background: #424242; color: #fff; }
   .admin-row-hidden .admin-row-info { color: #999; text-decoration: line-through; }
@@ -215,7 +223,7 @@
       <div class="hdr-logo-text">Central dos Congelados<span>Jampa · João Pessoa</span></div>
     </div>
     <div class="hdr-right">
-      <button class="admin-btn" onclick="openAdmin()" title="Área da equipe">🔒</button>
+      <button class="admin-btn" onclick="onLockClick()" title="Área da equipe">🔒</button>
       <button class="cart-btn" onclick="goStep(1)">🛒 <span id="cart-count-hdr">0</span></button>
     </div>
   </div>
@@ -425,6 +433,8 @@ const sb = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE
 let stockMap = {}; // { [item_id]: true } quando o item está esgotado
 let hiddenMap = {}; // { [item_id]: true } quando o item está OCULTO (cliente não vê). Gravado na mesma tabela com item_id negativo (ex.: -12)
 let adminOpen = false;
+let adminMode = false; // modo equipe: mostra botões Ocultar/Esgotado em cada item do cardápio
+try { adminMode = sessionStorage.getItem('jp_admin') === '1'; } catch (e) {}
 
 async function loadStock() {
   if (!sb) return;
@@ -482,7 +492,22 @@ function openAdmin() {
   if (pin === null) return;
   if (pin !== ADMIN_PIN) { alert('PIN incorreto.'); return; }
   adminOpen = true;
+  adminMode = true;
+  try { sessionStorage.setItem('jp_admin', '1'); } catch (e) {}
+  render();
   renderAdminPanel();
+}
+
+function sairModoEquipe() {
+  adminMode = false;
+  try { sessionStorage.removeItem('jp_admin'); } catch (e) {}
+  closeAdmin();
+  render();
+}
+
+function onLockClick() {
+  if (adminMode) { adminOpen = true; renderAdminPanel(); }
+  else openAdmin();
 }
 
 function closeAdmin() {
@@ -524,7 +549,7 @@ function renderAdminPanel() {
         <span>🔒 Cardápio — Jampa</span>
         <button class="admin-close" onclick="closeAdmin()">✕</button>
       </div>
-      <div class="admin-help">👁 Ocultar: o cliente não vê o item. · Travar: o cliente vê como ESGOTADO.</div>
+      <div class="admin-help"><b>Modo equipe ligado:</b> os botões também aparecem em cada item do cardápio. <button class="admin-exit" onclick="sairModoEquipe()">Sair do modo equipe</button><br>👁 Ocultar: o cliente não vê o item. · Travar: o cliente vê como ESGOTADO.</div>
       <div class="admin-list">${rows}</div>
     </div>`;
 }
@@ -550,7 +575,13 @@ function renderItemCard(it) {
         ${qty > 0 ? `<button class="qty-btn minus" onclick="removeItem(${it.id})">−</button><span class="qty-val">${qty}</span>` : ''}
         <button class="qty-btn plus" onclick="addItem(${it.id})">+</button>
       </div>`;
-  return `<div class="item-card${indisponivel ? ' item-card-off' : ''}">
+  const oculto = !!hiddenMap[it.id];
+  const adminHtml = adminMode ? `<div class="item-admin">
+      <button class="ia-btn${oculto ? ' ia-hid' : ''}" onclick="setOculto(${it.id}, ${!oculto})">${oculto ? '🙈 Oculto · mostrar' : '👁 Ocultar'}</button>
+      <button class="ia-btn${esgotado ? ' ia-off' : ''}" onclick="setEsgotado(${it.id}, ${!esgotado})">${esgotado ? 'Esgotado · liberar' : 'Travar (esgotado)'}</button>
+    </div>` : '';
+  return `<div class="item-card${indisponivel ? ' item-card-off' : ''}${adminMode ? ' item-card-admin' : ''}${oculto ? ' item-card-hidden' : ''}">
+    ${adminHtml}
     ${photoHtml}
     <div class="item-info">
       <div class="item-num">#${it.id}</div>
@@ -565,7 +596,7 @@ function renderItemCard(it) {
 /* ===================== LISTA DIRETA DE ITENS, AGRUPADA POR CATEGORIA ===================== */
 function renderItemsByCategory() {
   return CATS.map(c => {
-    const catItems = ITEMS.filter(i => i.cat === c.id && !hiddenMap[i.id]).map(renderItemCard).join('');
+    const catItems = ITEMS.filter(i => i.cat === c.id && (adminMode || !hiddenMap[i.id])).map(renderItemCard).join('');
     if (!catItems) return '';
     return `<p class="cat-header">${c.label}</p>${catItems}`;
   }).join('');
